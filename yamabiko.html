@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>やまびこ</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden;background:#0c0c0d;color:#ddd;font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif}
+#scene{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+#person{width:min(56vw,260px);transform-origin:50% 30%;transition:transform .28s ease-out;cursor:pointer}
+#person svg{display:block;width:100%}
+.ui{position:fixed;z-index:2;left:0;right:0;display:flex;flex-direction:column;align-items:center;gap:10px;padding:12px 16px}
+#top{top:env(safe-area-inset-top,0)}
+#bottom{bottom:env(safe-area-inset-bottom,0)}
+.row{display:flex;gap:8px}
+button{font:inherit;font-weight:700;color:#ddd;background:#1d1d20e6;border:1px solid #444;border-radius:999px;padding:10px 16px}
+button.on{background:#eee;color:#111}
+#status{font-size:13px;color:#999;min-height:20px;text-align:center;text-shadow:0 0 6px #000}
+#cut{font-size:18px;padding:14px 34px}
+#start{font-size:19px;padding:16px 40px;background:#eee;color:#111}
+#panel{width:min(100%,360px);background:#151517f2;border:1px solid #333;border-radius:16px;padding:14px;font-size:13px}
+#panel label{display:block;margin:10px 0}
+#panel input{width:100%;height:32px;accent-color:#ddd}
+.ends{display:flex;justify-content:space-between;color:#888;font-size:11px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="scene"><div id="person" role="button" aria-label="だまらせる">
+<svg viewBox="0 0 200 440">
+<g fill="#f4f4f4"><circle cx="100" cy="78" r="66"/><path d="M58 158h84c22 0 36 15 38 38l8 108c2 26-32 29-35 3l-12-83v196c0 27-38 27-38 0V310h-6v110c0 27-38 27-38 0V224l-12 83c-3 26-37 23-35-3l8-108c2-23 16-38 38-38z"/></g>
+<rect id="mouth" x="70" y="108" width="60" height="6" rx="3" fill="#0c0c0d"/>
+</svg></div></div>
+<div class="ui" id="top">
+  <div class="row" id="modes"><button data-mode="quiet" class="on">しずか</button><button data-mode="read">おんどく</button></div>
+  <div class="row" id="voices" hidden><button data-voice="normal" class="on">ふつう</button><button data-voice="robot">ロボット</button><button data-voice="alien">うちゅうじん</button></div>
+  <div id="status"></div>
+</div>
+<div class="ui" id="bottom">
+  <div id="panel" hidden>
+    <label>やまびこのおくれ <b></b>秒<input type="range" id="delay" min="0.3" max="1" step="0.1" value="0.6"></label>
+    <label><span id="sensName"></span><input type="range" id="sens" min="0" max="100"><span class="ends"><span>大きい声だけ</span><span>小さい声もひろう</span></span></label>
+    <label>おとの大きさ<input type="range" id="vol" min="0" max="100" value="70"></label>
+    <div id="now" style="color:#888;margin:8px 0"></div>
+    <button id="recal">部屋の音を測り直す</button>
+  </div>
+  <button id="cut" hidden>プツッ</button>
+  <button id="start">はじめる</button>
+  <button id="gear" hidden>やまびこ調整</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const MAX_SEC=7, END_SIL={quiet:.8,read:1.1}, COOL=.5;
+let mode='quiet', voice='normal', st='off', ctx, stream, sr, out, src=null, timer=0;
+let floor=-55, cal=[], calT=0, pre=[], rec=[], recT=0, silT=0, hotT=0, win=[], db=-100, env=[], playT0=0;
+let sens={quiet:35,read:75};
+function load(k,d){try{return JSON.parse(localStorage.getItem('yb_'+k))??d}catch(e){return d}}
+function save(k,v){try{localStorage.setItem('yb_'+k,JSON.stringify(v))}catch(e){}}
+sens=load('sens',sens);$('delay').value=load('delay',.6);$('vol').value=load('vol',70);
+const startDb=()=>40-sens[mode]*.34;   // 部屋の音 +何dB でひろうか
+const msg=t=>{if($('status').textContent!==t)$('status').textContent=t};
+function syncPanel(){
+  $('sens').value=sens[mode];$('sensName').textContent='マイクのかんど（'+(mode=='quiet'?'しずか':'おんどく')+'）';
+  document.querySelector('#panel b').textContent=(+$('delay').value).toFixed(1);
+}
+function micOn(v){stream&&stream.getAudioTracks().forEach(t=>t.enabled=v)}
+function listen(){st='listen';micOn(true);pre=[];rec=[];win=[];hotT=0;msg('きいてるよ')}
+function calibrate(){stopSound();st='cal';micOn(true);cal=[];calT=0;msg('部屋の音をはかってるよ。3秒しずかに…')}
+function stopSound(){clearTimeout(timer);if(src){src.onended=null;try{src.stop()}catch(e){}src.disconnect();src=null}}
+function cool(){stopSound();st='cool';micOn(false);msg('');timer=setTimeout(listen,COOL*1000)}
+function frame(x){
+  if(st!='cal'&&st!='listen'&&st!='rec')return;
+  const dt=x.length/sr;let q=0;for(const v of x)q+=v*v;
+  win.push(q/x.length);while(win.length>Math.max(1,Math.round(.25/dt)))win.shift();
+  db=10*Math.log10(win.reduce((a,b)=>a+b)/win.length+1e-10);
+  const inst=10*Math.log10(q/x.length+1e-10);
+  if(st=='cal'){calT+=dt;if(calT>.4)cal.push(inst);
+    if(calT>=3){cal.sort((a,b)=>a-b);floor=Math.max(-75,cal[cal.length>>1]??-55);listen()}return}
+  const loud=inst-floor>=startDb();
+  if(st=='listen'){
+    pre.push(x.slice());while(pre.length*dt>.5)pre.shift();
+    hotT=loud?hotT+dt:Math.max(0,hotT-dt);
+    if(hotT>=.15){st='rec';rec=pre;pre=[];recT=rec.length*dt;silT=0;msg('きいてる…')}
+    return}
+  rec.push(x.slice());recT+=dt;
+  silT=inst-floor<startDb()-4?silT+dt:0;
+  if(silT>=END_SIL[mode]||recT>=MAX_SEC)finish();
+}
+function finish(){
+  if(st!='rec')return;
+  st='wait';micOn(false);msg('……');
+  let n=rec.reduce((a,c)=>a+c.length,0),pcm=new Float32Array(n),o=0;
+  for(const c of rec){pcm.set(c,o);o+=c.length}
+  rec=[];
+  const keep=n-Math.floor(Math.max(0,silT-.15)*sr);pcm=pcm.slice(0,keep);
+  const t0=performance.now(), y=mode=='read'?effect(pcm,voice):pcm;
+  // おくれ = 喋り終わりから数える（無音検知にかかった時間を引く）
+  const left=Math.max(.05,+$('delay').value-silT-(performance.now()-t0)/1000);
+  timer=setTimeout(()=>play(y),left*1000);
+}
+function play(y){
+  st='play';msg('');
+  const b=ctx.createBuffer(1,Math.max(1,y.length),sr);b.copyToChannel(y,0);
+  env=[];const h=Math.round(sr*.04);
+  for(let i=0;i<y.length;i+=h){let q=0,e=Math.min(y.length,i+h);for(let j=i;j<e;j++)q+=y[j]*y[j];env.push(Math.sqrt(q/(e-i)))}
+  src=ctx.createBufferSource();src.buffer=b;src.connect(out);src.onended=cool;
+  playT0=ctx.currentTime;src.start();
+}
+// 長さを変えずに高さを変える（WSOLA + リサンプル）
+function pitch(x,p){
+  const N=Math.round(sr*.04)&~1,H=N/2,S=Math.round(sr*.008),L=Math.ceil(x.length*p)+N,y=new Float32Array(L+N);
+  let prev=-1;
+  for(let o=0;o<L;o+=H){
+    let c=Math.round(o/p),best=c;
+    if(prev>=0){let bs=-Infinity;const ref=prev+H;
+      for(let k=Math.max(0,c-S);k<=c+S;k+=3){let s=0,e=1e-9;
+        for(let i=0;i<H;i+=4){const a=x[k+i]||0;s+=a*(x[ref+i]||0);e+=a*a}
+        s/=Math.sqrt(e);if(s>bs){bs=s;best=k}}}
+    for(let i=0;i<N;i++)y[o+i]+=(x[best+i]||0)*(.5-.5*Math.cos(2*Math.PI*i/N));
+    prev=best;
+  }
+  const z=new Float32Array(x.length);
+  for(let i=0;i<z.length;i++){const t=i*p,j=t|0;z[i]=y[j]+(y[j+1]-y[j])*(t-j)}
+  return z;
+}
+function effect(x,v){
+  if(v=='normal'||x.length<sr*.1)return x;
+  let y;
+  if(v=='robot'){
+    y=pitch(x,.72);const d=Math.round(sr*.007);
+    for(let i=d;i<y.length;i++)y[i]+=.62*y[i-d];
+    for(let i=0;i<y.length;i++)y[i]*=.55+.45*Math.sin(2*Math.PI*55*i/sr);
+  }else{
+    const u=pitch(x,1.55);y=new Float32Array(u.length);
+    const D=sr*.004,f=5.5;
+    for(let i=0;i<y.length;i++){const t=Math.max(0,i-D*(1+Math.sin(2*Math.PI*f*i/sr))),j=t|0;y[i]=u[j]+((u[j+1]||0)-u[j])*(t-j)}
+  }
+  let a=0,b=0;for(let i=0;i<x.length;i++){a+=x[i]*x[i];b+=y[i]*y[i]}
+  const g=Math.min(4,Math.sqrt(a/(b+1e-12)));for(let i=0;i<y.length;i++)y[i]*=g;
+  return y;
+}
+function setVol(){if(out)out.gain.value=$('vol').value/100*1.2}
+async function start(){
+  try{
+    ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();ctx.resume();
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:false,autoGainControl:false}});
+  }catch(e){msg('マイクが使えません（'+e.name+'）。Chromeで開いて、マイクを許可してね');return}
+  sr=ctx.sampleRate;
+  out=ctx.createGain();
+  const lim=ctx.createDynamicsCompressor();
+  lim.threshold.value=-14;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=.002;lim.release.value=.15;
+  const clip=ctx.createWaveShaper();clip.curve=Float32Array.from({length:257},(_,i)=>Math.max(-.7,Math.min(.7,i/128-1)));
+  out.connect(lim);lim.connect(clip);clip.connect(ctx.destination);setVol();
+  const sp=ctx.createScriptProcessor(1024,1,1);
+  sp.onaudioprocess=e=>{frame(e.inputBuffer.getChannelData(0));e.outputBuffer.getChannelData(0).fill(0)};
+  ctx.createMediaStreamSource(stream).connect(sp);sp.connect(ctx.destination);
+  window._sp=sp;
+  $('start').hidden=true;$('gear').hidden=false;calibrate();
+  navigator.wakeLock?.request('screen').catch(()=>{});
+}
+function draw(t){
+  let s=1,open=0;
+  if(mode=='read'&&st=='rec'){
+    const r=db-floor-startDb();
+    s=r<12?.12+.88*Math.pow(Math.max(0,r)/12,1.6):1+Math.min(2.6,(r-12)/10*2.6);
+    draw.last=s;
+  }else if(mode=='read'&&(st=='wait'||st=='play'))s=draw.last||1;   // 再生中は判定ロック
+  if(st=='play'){const e=env[Math.floor((ctx.currentTime-playT0)/.04)]||0;open=Math.min(1,e*7)}
+  const h=6+open*46,m=$('mouth');
+  m.setAttribute('height',h);m.setAttribute('y',111-h/2);m.setAttribute('rx',open>.08?26:3);
+  const sh=open>.08?(Math.random()-.5)*5*open:0;
+  $('person').style.transform=`translateX(${sh}px) scale(${s})`;
+  $('cut').hidden=st!='rec';
+  if(!$('panel').hidden)$('now').textContent=['listen','rec'].includes(st)?'今の音：部屋 +'+Math.round(db-floor)+'dB ／ ひろい始め：+'+Math.round(startDb())+'dB':'';
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+$('start').onclick=start;
+$('cut').onclick=()=>{silT=0;finish()};
+$('person').onclick=()=>{if(['rec','wait','play'].includes(st)){rec=[];cool()}};
+$('gear').onclick=()=>{$('panel').hidden=!$('panel').hidden};
+$('recal').onclick=calibrate;
+function pick(attr,v){document.querySelectorAll(`[data-${attr}]`).forEach(b=>b.classList.toggle('on',b.dataset[attr]==v))}
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{
+  mode=b.dataset.mode;pick('mode',mode);$('voices').hidden=mode!='read';syncPanel();
+  if(['rec','wait','play'].includes(st))cool()});
+document.querySelectorAll('[data-voice]').forEach(b=>b.onclick=()=>{voice=b.dataset.voice;pick('voice',voice)});
+$('sens').oninput=e=>{sens[mode]=+e.target.value;save('sens',sens)};
+$('delay').oninput=e=>{save('delay',+e.target.value);syncPanel()};
+$('vol').oninput=e=>{save('vol',+e.target.value);setVol()};
+document.addEventListener('visibilitychange',()=>{
+  if(!ctx||st=='off')return;
+  if(document.hidden){stopSound();st='paused';micOn(false)}else{ctx.resume();listen()}});
+syncPanel();
+</script>
+</body>
+</html>
