@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>こえのどうぶつへんしん</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;padding:16px;background:#f6f3ea;color:#222;font-family:"Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif}
+.app{max-width:420px;margin:auto;background:#fff;border:3px solid #222;border-radius:16px;padding:18px;display:flex;flex-direction:column;gap:14px}
+.app.frozen{background:#d8dadf;filter:grayscale(1)}
+.app.frozen *{transition:none!important}
+.top{display:flex;justify-content:space-between;font-weight:800}
+.stage{border:3px solid #222;border-radius:14px;height:230px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#fffdf7;text-align:center}
+.animal{font-size:86px;line-height:1.1}
+.label{font-size:20px;font-weight:900}
+.sub{font-size:13px;font-weight:700;color:#555;min-height:20px;margin-top:4px}
+.bar{height:14px;border:2px solid #222;border-radius:99px;background:#eee;overflow:hidden}
+.bar div{height:100%;width:0;background:#2d8a68}
+#level{background:#666}
+button{border:2.5px solid #222;background:#fff;color:#222;border-radius:10px;padding:12px;font-weight:800;font-size:15px;touch-action:none;user-select:none;-webkit-user-select:none}
+details{font-size:12px;font-weight:700;background:#f1ede2;border-radius:8px;padding:10px}
+details label{display:block;margin-top:12px}
+input[type=range]{width:100%}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <div class="top"><span>ありさんキープチャレンジ</span><span>EXP: <span id="exp">0</span></span></div>
+  <div class="stage">
+    <div class="animal" id="animal">🎤</div>
+    <div class="label" id="label">はじめる？</div>
+    <div class="sub" id="sub">スタートを押して、3秒しずかにしてね</div>
+  </div>
+  <div class="bar"><div id="keep"></div></div>
+  <div class="bar"><div id="level"></div></div>
+  <button id="start">スタート</button>
+  <button id="unlock" hidden>おとな用：2秒長押しで解除</button>
+  <details>
+    <summary>おとな用の設定</summary>
+    <label>声ひろい始め：部屋の音 +<span></span>dB<input type="range" id="tVoice" min="3" max="20" value="8"></label>
+    <label>ねこ：部屋の音 +<span></span>dB<input type="range" id="tCat" min="12" max="35" value="20"></label>
+    <label>ぞう：部屋の音 +<span></span>dB<input type="range" id="tEle" min="20" max="45" value="30"></label>
+    <label>叫び（石）：部屋の音 +<span></span>dB<input type="range" id="tYell" min="28" max="60" value="39"></label>
+    <p>今の音：部屋の音 +<b id="now">--</b>dB<br>本人の小声・ふつう・叫びに近い声で数字を見て、境目を合わせてください。</p>
+    <button id="recal" type="button">部屋の音を測り直す</button>
+  </details>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const YELL_MS=150, REST_MS=3000, KEEP_MS=2000, GAP_MS=600;
+let S={mode:'off',floor:-60,samples:[],calT:0,exp:0,keep:0,gap:0,yell:0,rest:0,recover:false,msgT:0,db:-100};
+
+function show(a,l,s){
+  if($('animal').textContent!==a)$('animal').textContent=a;
+  if($('label').textContent!==l)$('label').textContent=l;
+  if($('sub').textContent!==s)$('sub').textContent=s;
+}
+function calibrate(){
+  Object.assign(S,{mode:'cal',samples:[],calT:0,keep:0,yell:0});
+  show('🤫','しーん…','部屋の音をはかってるよ');
+}
+function freeze(){
+  Object.assign(S,{mode:'frozen',keep:0,rest:0,yell:0,recover:true,msgT:0});
+  $('app').classList.add('frozen');$('unlock').hidden=false;
+  show('🪨','','');
+}
+function thaw(){
+  Object.assign(S,{mode:'play',keep:0,yell:0,gap:0});
+  $('app').classList.remove('frozen');$('unlock').hidden=true;
+}
+function step(db,dt){
+  S.db=db;
+  if(S.mode==='off')return;
+  if(S.mode==='cal'){
+    S.samples.push(db);S.calT+=dt;
+    if(S.calT>=3000){
+      const a=S.samples.sort((x,y)=>x-y);
+      S.floor=Math.max(-80,a[a.length>>1]);S.mode='play';
+    }
+    return;
+  }
+  const r=db-S.floor, t=k=>+$(k).value;
+  const loud=r>=t('tYell')||db>-3;
+  if(S.mode==='frozen'){
+    if(loud){S.yell+=dt;if(S.yell>=YELL_MS)S.rest=0;}
+    else{S.yell=0;S.rest+=dt;if(S.rest>=REST_MS)thaw();}
+    return;
+  }
+  if(loud){S.yell+=dt;S.keep=Math.max(0,S.keep-dt);if(S.yell>=YELL_MS)freeze();return;}
+  S.yell=0;S.msgT=Math.max(0,S.msgT-dt);
+  const idle=r<t('tVoice'), ant=!idle&&r<t('tCat');
+  if(ant){
+    S.gap=0;S.keep+=dt;
+    if(S.keep>=KEEP_MS){
+      S.keep=0;S.exp+=10;S.msgT=1800;S.win=S.recover?'もどれたね！ +10 EXP':'ありさんキープ成功！ +10 EXP';S.recover=false;
+    }
+  }else if(idle){S.gap+=dt;if(S.gap>GAP_MS)S.keep=Math.max(0,S.keep-dt);}
+  else S.keep=Math.max(0,S.keep-dt*1.5);
+  if(S.msgT>0)show('🐜','ありさん',S.win);
+  else if(idle)show('👂','きいてるよ','ありさんの声で話してみて');
+  else if(ant)show('🐜','ありさん（小声）','その声をキープ');
+  else if(r<t('tEle'))show('🐱','ねこさん（ふつう）','ありさんも試してみる？');
+  else show('🐘','ぞうさん（大声）','ありさんの声にチェンジ');
+}
+function render(){
+  $('exp').textContent=S.exp;
+  $('keep').style.width=(S.mode==='play'?S.keep/KEEP_MS*100:0)+'%';
+  const r=S.db-S.floor, live=S.mode==='play';
+  $('level').style.width=(live?Math.min(100,Math.max(0,r/55*100)):0)+'%';
+  $('now').textContent=S.mode==='off'||S.mode==='cal'?'--':Math.round(r);
+}
+
+let ctx,an,buf,last;
+function loop(){
+  const now=performance.now(), dt=Math.min(100,now-last);last=now;
+  an.getFloatTimeDomainData(buf);
+  let q=0;for(const x of buf)q+=x*x;
+  if(!document.hidden&&ctx.state==='running')step(10*Math.log10(q/buf.length+1e-10),dt);
+  render();requestAnimationFrame(loop);
+}
+$('start').onclick=async()=>{
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    ctx=new (window.AudioContext||window.webkitAudioContext)();
+    await ctx.resume();
+    an=ctx.createAnalyser();an.fftSize=2048;buf=new Float32Array(an.fftSize);
+    ctx.createMediaStreamSource(stream).connect(an);
+    $('start').hidden=true;calibrate();last=performance.now();loop();
+  }catch(e){show('🎤','マイクが使えません','ブラウザの許可を確認してね（'+e.name+'）');}
+};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&ctx)ctx.resume()});
+document.addEventListener('pointerdown',()=>{if(ctx&&ctx.state!=='running')ctx.resume()});
+$('recal').onclick=()=>{if(S.mode==='play')calibrate()};
+let hold;
+$('unlock').onpointerdown=e=>{e.currentTarget.setPointerCapture(e.pointerId);hold=setTimeout(()=>{thaw();S.recover=false},2000)};
+$('unlock').onpointerup=$('unlock').onpointercancel=()=>clearTimeout(hold);
+$('unlock').oncontextmenu=e=>e.preventDefault();
+document.querySelectorAll('input[type=range]').forEach(i=>{
+  const f=()=>{i.previousElementSibling.textContent=i.value;try{localStorage.setItem(i.id,i.value)}catch(e){}};
+  try{const v=localStorage.getItem(i.id);if(v)i.value=v}catch(e){}
+  i.oninput=f;f();
+});
+</script>
+</body>
+</html>
